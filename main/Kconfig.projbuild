@@ -13,7 +13,7 @@ menu "Project Configuration"
             Password for the WiFi network.
 
     config STOPS
-        string "source tops to show"
+        string "Comma seperated list of stops"
         default ""
         help
             Comma seperated list of stops
