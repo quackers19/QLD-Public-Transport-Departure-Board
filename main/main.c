@@ -20,6 +20,16 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
+    // Init storage
+    esp_err_t err = initialize_storage();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Storage initialization failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Application cannot continue without storage");
+
+        vTaskSuspend(NULL);
+    }
+
+
     while (true) {
         BaseType_t task_created = xTaskCreate(
             check_github_artifact_task, "check_gh_artifact", 16384, NULL, 5, NULL);
