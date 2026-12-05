@@ -1,4 +1,25 @@
 dependencies:
+  chunlinboss/esp_sqlite3:
+    component_hash: 46e78a378ec9e05602fe77edab21e8799bbc7720157f13f3eac54dcb20e926f2
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.5'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    targets:
+    - esp32
+    - esp32s2
+    - esp32s3
+    - esp32c2
+    - esp32c3
+    - esp32c5
+    - esp32c6
+    - esp32c61
+    - esp32h2
+    - esp32p4
+    version: 0.3.3
   espressif/cjson:
     component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
     dependencies:
@@ -55,10 +76,11 @@ dependencies:
       type: service
     version: 1.0.0
 direct_dependencies:
+- chunlinboss/esp_sqlite3
 - espressif/cjson
 - idf
 - lvgl/lvgl
 - nikas-belogolov/nanopb
-manifest_hash: 0231ee8989c2d7673b5c5fc13fd690eb8eca879887b68e3f1b503b75696ed2ec
+manifest_hash: c9cc4417c77e6e4e8c397c98e9b92530f793d43b689e5ff37cb8e26ca90f3570
 target: esp32s3
 version: 3.0.0
