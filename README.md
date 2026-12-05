@@ -15,3 +15,9 @@ a GitHub Actions artifact and stores it on wear-levelled FAT flash.
 The checked-in `partitions.csv` reserves the remaining 13.9 MiB of a 16 MiB
 flash device for the `gtfsdb` FAT partition. It has a single factory app
 partition and no OTA slots. Fast seek is enabled for FAT.
+
+## Screen Details
+- 3.5 inch tft panel
+- 320 by 480
+- uses st7796S driver chip
+- https://www.aliexpress.com/item/1005012065431651.html?spm=a2g0o.order_list.order_list_main.15.40cc1802sA5cra
