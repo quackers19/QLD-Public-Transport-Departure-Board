@@ -4,7 +4,6 @@
 
 #include "schedule_db_manager.h"
 
-#include <errno.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,7 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/stat.h>
 #include <time.h>
 
 #include "cJSON.h"
@@ -33,13 +31,10 @@
 #define POLL_COUNT         180
 #define POLL_DELAY_MS      10000
 #define WEEK_SECONDS       (7 * 24 * 60 * 60)
-#define FAT_SLACK_BYTES    (64 * 1024)
 
-#define MOUNT_POINT          "/gtfs"
-#define DATABASE_PATH        MOUNT_POINT "/gtfs.db"
-#define CANDIDATE_PATH       MOUNT_POINT "/gtfs.new.db"
-#define DATABASE_BACKUP_PATH MOUNT_POINT "/gtfs.old.db"
-#define METADATA_PATH        MOUNT_POINT "/gtfs.meta"
+#define MOUNT_POINT    "/gtfs"
+#define DATABASE_PATH  MOUNT_POINT "/gtfs.db"
+#define METADATA_PATH  MOUNT_POINT "/gtfs.meta"
 
 #define GH_REPO_URL   "https://api.github.com/repos/" CONFIG_GITHUB_OWNER "/" CONFIG_GITHUB_REPO
 #define WORKFLOW_FILE "db_update.yml"
@@ -68,6 +63,7 @@ typedef struct {
     uint64_t run_id;
     size_t size;
     int64_t created_epoch;
+    char digest[65];
 } artifact_info_t;
 
 typedef struct {
@@ -239,6 +235,7 @@ static esp_err_t get_latest_artifact(artifact_info_t *out, int64_t *server_epoch
     cJSON *id = cJSON_GetObjectItem(item, "id");
     cJSON *size = cJSON_GetObjectItem(item, "size_in_bytes");
     cJSON *created = cJSON_GetObjectItem(item, "created_at");
+    cJSON *digest = cJSON_GetObjectItem(item, "digest");
     cJSON *run_id = cJSON_GetObjectItem(cJSON_GetObjectItem(item, "workflow_run"), "id");
 
     if (item == NULL || cJSON_IsTrue(cJSON_GetObjectItem(item, "expired"))) {
@@ -250,6 +247,11 @@ static esp_err_t get_latest_artifact(artifact_info_t *out, int64_t *server_epoch
         out->id = (uint64_t)id->valuedouble;
         out->size = (size_t)size->valuedouble;
         out->run_id = cJSON_IsNumber(run_id) ? (uint64_t)run_id->valuedouble : 0;
+        out->digest[0] = '\0';
+        if (cJSON_IsString(digest) && strncmp(digest->valuestring, "sha256:", 7) == 0 &&
+            strlen(digest->valuestring + 7) == 64) {
+            strlcpy(out->digest, digest->valuestring + 7, sizeof(out->digest));
+        }
     }
     cJSON_Delete(root);
     return err;
@@ -468,16 +470,6 @@ esp_err_t initialize_storage(void)
         ESP_LOGE(TAG, "Failed to mount the database partition: %s", esp_err_to_name(err));
         return err;
     }
-    remove(CANDIDATE_PATH);
-
-    struct stat st;
-    if (stat(DATABASE_PATH, &st) != 0 && stat(DATABASE_BACKUP_PATH, &st) == 0) {
-        if (rename(DATABASE_BACKUP_PATH, DATABASE_PATH) != 0) {
-            ESP_LOGE(TAG, "Failed to restore the previous database: %s", strerror(errno));
-            return ESP_FAIL;
-        }
-        ESP_LOGW(TAG, "Restored the previous database after an interrupted update");
-    }
 
     err = esp_sqlite3_init();
     if (err != ESP_OK) {
@@ -486,18 +478,6 @@ esp_err_t initialize_storage(void)
     }
     storage_initialized = true;
     return ESP_OK;
-}
-
-static void make_room(size_t needed)
-{
-    uint64_t total = 0, free_bytes = 0;
-    if (esp_vfs_fat_info(MOUNT_POINT, &total, &free_bytes) == ESP_OK &&
-        free_bytes < (uint64_t)needed + FAT_SLACK_BYTES) {
-        ESP_LOGW(TAG, "Not enough space for two copies; deleting the stored database first");
-        remove(DATABASE_PATH);
-        remove(DATABASE_BACKUP_PATH);
-        remove(METADATA_PATH);
-    }
 }
 
 static esp_err_t download_to_file(const char *url, const char *path)
@@ -514,52 +494,32 @@ static esp_err_t download_to_file(const char *url, const char *path)
     if (fclose(f) != 0 && err == ESP_OK) {
         err = ESP_FAIL;
     }
-    if (err != ESP_OK) {
-        remove(path);
-    }
     return err;
 }
 
-static esp_err_t replace_database_if_changed(uint64_t artifact_id)
+static esp_err_t verify_database(const artifact_info_t *artifact, uint8_t digest[32])
 {
-    uint8_t candidate_digest[32];
-    esp_err_t err = hash_file(CANDIDATE_PATH, candidate_digest);
+    esp_err_t err = hash_file(DATABASE_PATH, digest);
     if (err != ESP_OK) {
         return err;
     }
 
-    uint8_t current_digest[32];
-    if (hash_file(DATABASE_PATH, current_digest) == ESP_OK &&
-        memcmp(candidate_digest, current_digest, sizeof(candidate_digest)) == 0) {
-        ESP_LOGI(TAG, "Stored SQLite database matches the latest GitHub artifact");
-        remove(CANDIDATE_PATH);
-        return save_metadata(artifact_id, candidate_digest);
+    if (artifact->digest[0] != '\0') {
+        char hex[65];
+        digest_to_hex(digest, hex);
+        if (strcasecmp(hex, artifact->digest) != 0) {
+            ESP_LOGE(TAG, "Downloaded database hash does not match GitHub's artifact digest");
+            return ESP_ERR_INVALID_CRC;
+        }
+    } else {
+        ESP_LOGW(TAG, "GitHub provided no artifact digest; skipping remote hash check");
     }
 
-    if (!has_sqlite_header(CANDIDATE_PATH)) {
+    if (!has_sqlite_header(DATABASE_PATH)) {
         ESP_LOGE(TAG, "Downloaded artifact is not a SQLite database");
         return ESP_ERR_INVALID_RESPONSE;
     }
-
-    remove(DATABASE_BACKUP_PATH);
-    errno = 0;
-    bool had_previous_database = (rename(DATABASE_PATH, DATABASE_BACKUP_PATH) == 0);
-    if (!had_previous_database && errno != ENOENT) {
-        ESP_LOGE(TAG, "Cannot preserve the existing database: %s", strerror(errno));
-        return ESP_FAIL;
-    }
-    if (rename(CANDIDATE_PATH, DATABASE_PATH) != 0) {
-        ESP_LOGE(TAG, "Cannot install the downloaded database: %s", strerror(errno));
-        if (had_previous_database) {
-            rename(DATABASE_BACKUP_PATH, DATABASE_PATH);
-        }
-        return ESP_FAIL;
-    }
-    if (had_previous_database) {
-        remove(DATABASE_BACKUP_PATH);
-    }
-    ESP_LOGI(TAG, "Installed the latest SQLite database from GitHub");
-    return save_metadata(artifact_id, candidate_digest);
+    return ESP_OK;
 }
 
 static esp_err_t download_and_install(const artifact_info_t *artifact)
@@ -578,20 +538,32 @@ static esp_err_t download_and_install(const artifact_info_t *artifact)
         ESP_LOGE(TAG, "Artifact redirect missing or not HTTPS");
         err = ESP_ERR_INVALID_RESPONSE;
     }
-    if (err == ESP_OK) {
-        make_room(artifact->size);
-        ESP_LOGI(TAG, "Downloading artifact %" PRIu64 " (%u bytes)", artifact->id,
-                 (unsigned)artifact->size);
-        err = download_to_file(redirect.location, CANDIDATE_PATH);
-    }
-    free(redirect.location);
     if (err != ESP_OK) {
+        free(redirect.location);
         return err;
     }
 
-    err = replace_database_if_changed(artifact->id);
-    remove(CANDIDATE_PATH);
-    return err;
+    ESP_LOGI(TAG, "Downloading artifact %" PRIu64 " (%u bytes)", artifact->id,
+             (unsigned)artifact->size);
+    remove(METADATA_PATH);
+    err = download_to_file(redirect.location, DATABASE_PATH);
+    free(redirect.location);
+
+    uint8_t digest[32];
+    if (err == ESP_OK) {
+        err = verify_database(artifact, digest);
+    }
+    if (err == ESP_OK) {
+        err = save_metadata(artifact->id, digest);
+    }
+    if (err != ESP_OK) {
+        remove(DATABASE_PATH);
+        remove(METADATA_PATH);
+        return err;
+    }
+
+    ESP_LOGI(TAG, "Installed the latest SQLite database");
+    return ESP_OK;
 }
 
 static esp_err_t update_database(void)
@@ -620,8 +592,7 @@ static esp_err_t update_database(void)
         }
     }
 
-    struct stat st;
-    if (stat(DATABASE_PATH, &st) == 0 && database_matches_artifact(artifact.id)) {
+    if (database_matches_artifact(artifact.id)) {
         ESP_LOGI(TAG, "Stored database matches the latest GitHub artifact");
         return ESP_OK;
     }

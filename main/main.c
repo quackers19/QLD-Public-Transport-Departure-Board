@@ -36,6 +36,7 @@ void app_main(void)
         if (task_created != pdPASS) {
             ESP_LOGE(TAG, "Failed to create GitHub artifact check task");
         }
-        vTaskDelay(pdMS_TO_TICKS(24 * 60 * 60 * 1000ULL));
+        //24 hrs in num of ticks
+        vTaskDelay(86400000);
     }
 }
