@@ -34,8 +34,22 @@ menu "Project Configuration"
         string "GitHub personal access token"
         default ""
         help
-            Personal access token with 'actions:read' scope, used to
-            authenticate against the GitHub API and avoid the 60
-            requests/hour unauthenticated rate limit. Leave blank to
-            make unauthenticated requests.
+            Personal access token with Actions read/write permission. It is
+            required to dispatch a new database workflow when the latest
+            artifact is more than seven days old. The token is embedded in
+            firmware; do not commit sdkconfig or distribute a firmware image
+            containing a privileged token.
+
+    config GTFS_SOURCE_URL
+        string "GTFS source URL"
+        default "https://gtfsrt.api.translink.com.au/GTFS/SEQ_GTFS.zip"
+        help
+            Public GTFS ZIP URL passed to the GitHub database workflow when
+            it needs to regenerate the database.
+
+    config GITHUB_WORKFLOW_REF
+        string "GitHub workflow branch"
+        default "main"
+        help
+            Branch or tag used when dispatching the database workflow.
 endmenu

@@ -17,3 +17,4 @@ dependencies:
   nikas-belogolov/nanopb: ^1.0.0
   lvgl/lvgl: ^9.5.0
   espressif/cjson: ^1.7.19~2
+  chunlinboss/esp_sqlite3: ^0.3.3
